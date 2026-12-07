@@ -1,0 +1,107 @@
+name: Deploy Session Clock
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "incoming/**"
+      - ".github/workflows/deploy-session-clock.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: deploy-session-clock
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Find and extract ZIP
+        id: extract
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP_FILE="$(find incoming -type f -iname '*.zip' -print -quit 2>/dev/null || true)"
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "::error::No ZIP file found inside incoming/"
+            exit 1
+          fi
+
+          echo "ZIP_FILE=$ZIP_FILE" >> "$GITHUB_ENV"
+
+          rm -rf /tmp/session-clock-extract
+          mkdir -p /tmp/session-clock-extract
+          unzip -q "$ZIP_FILE" -d /tmp/session-clock-extract
+
+          SOURCE_DIR="$(find /tmp/session-clock-extract -type f -name 'session-engine.js' -printf '%h\n' | head -n 1)"
+
+          if [ -z "$SOURCE_DIR" ]; then
+            echo "::error::session-engine.js was not found in the ZIP"
+            exit 1
+          fi
+
+          for FILE in session-defaults.js session-engine.js session-render.js session-adapters.js session-clock.css; do
+            if [ ! -f "$SOURCE_DIR/$FILE" ]; then
+              echo "::error::Required file is missing: $FILE"
+              exit 1
+            fi
+          done
+
+          echo "SOURCE_DIR=$SOURCE_DIR" >> "$GITHUB_ENV"
+          echo "Found module at: $SOURCE_DIR"
+
+      - name: Deploy module
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p session-clock
+          cp -a "$SOURCE_DIR/." session-clock/
+
+          test -f session-clock/session-engine.js
+          test -f session-clock/session-defaults.js
+          test -f session-clock/session-render.js
+          test -f session-clock/session-adapters.js
+          test -f session-clock/session-clock.css
+
+      - name: Commit and push deployment
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add session-clock
+          git add -u -- "$ZIP_FILE"
+
+          if git diff --cached --quiet; then
+            echo "No changes to deploy."
+            exit 0
+          fi
+
+          git commit -m "Deploy Session Clock module"
+          git push origin HEAD:main
+
+      - name: Remove uploaded ZIP after successful deployment
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${ZIP_FILE:-}" ] && [ -f "$ZIP_FILE" ]; then
+            git rm -f -- "$ZIP_FILE"
+            git commit -m "Remove processed Session Clock ZIP"
+            git push origin HEAD:main
+          fi
